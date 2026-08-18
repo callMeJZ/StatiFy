@@ -1,4 +1,4 @@
-# StatiFy — Coding Agent Build Plan
+# StatiFy — Build Plan
 
 ## 1. Project Goal
 
