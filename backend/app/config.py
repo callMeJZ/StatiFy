@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pathlib import Path
 
 from pydantic import AnyHttpUrl, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -16,6 +17,7 @@ class Settings(BaseSettings):
     supabase_jwt_issuer: AnyHttpUrl | None = None
     supabase_jwt_audience: str = "authenticated"
     cors_origins: str = "http://localhost:5173"
+    reports_dir: str = Field(default="generated_reports", description="Directory (relative to the backend working directory, or absolute) where generated PDF reports are written.")
 
     @property
     def resolved_jwks_url(self) -> str:
@@ -28,6 +30,10 @@ class Settings(BaseSettings):
     @property
     def cors_origin_list(self) -> list[str]:
         return [origin.strip() for origin in self.cors_origins.split(",") if origin.strip()]
+
+    @property
+    def reports_directory(self) -> Path:
+        return Path(self.reports_dir)
 
 
 @lru_cache

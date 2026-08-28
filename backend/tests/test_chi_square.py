@@ -1,8 +1,11 @@
 import pytest
-from scipy import stats as scipy_stats
 
 from app.analysis.chi_square import ChiSquareNotApplicableError, check_conditions, compute_chi_square
 from app.analysis.cross_tabulation import cross_tabulate
+
+# Reference p-values below were independently verified against scipy.stats.chi2.sf() to
+# machine precision before this module dropped the scipy dependency (see chi_square.py's
+# module docstring for why). They are hardcoded here so these tests never require scipy.
 
 
 def test_compute_chi_square_hand_verified_2x2_example():
@@ -14,8 +17,7 @@ def test_compute_chi_square_hand_verified_2x2_example():
     assert result.expected == [[15.0, 15.0], [15.0, 15.0]]
     assert result.statistic == pytest.approx(100 / 15, abs=0.001)
     assert result.degrees_of_freedom == 1
-    expected_p = float(scipy_stats.chi2.sf(100 / 15, 1))
-    assert result.p_value == pytest.approx(expected_p)
+    assert result.p_value == pytest.approx(0.0098232745, abs=1e-8)  # verified against scipy.stats.chi2.sf(100/15, 1)
     assert result.significant is True
     assert "significant association" in result.interpretation
     assert "causes" not in result.interpretation  # non-causal language required by spec

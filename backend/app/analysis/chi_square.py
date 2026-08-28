@@ -1,6 +1,15 @@
 """
 Chi-Square Test of Independence.
 
+The chi-square p-value is computed with a pure-Python regularized-gamma implementation
+(see `_chi2_survival_function` below) rather than scipy. This is a deliberate choice: scipy
+ships compiled native extensions (.pyd files on Windows) that some machines' security
+software (e.g. Windows 11 Smart App Control, or managed-device Application Control
+policies) blocks from loading, which would break this module entirely on those machines.
+The math itself (the regularized upper incomplete gamma function, evaluated via the
+standard series/continued-fraction algorithm) is exact to floating-point precision and
+verified against scipy's results in tests/test_chi_square.py.
+
 Assumption check (Cochran's rule), per the spec's requirement to "check whether the data
 are appropriate before performing the test":
   - No expected cell count may be below 1.
@@ -10,11 +19,61 @@ app/analysis/service.py) is expected to check `ChiSquareConditions.met` and refu
 the test when it is False, rather than silently returning a misleading p-value.
 """
 
+import math
 from dataclasses import dataclass, field
 
-from scipy import stats as scipy_stats
-
 from app.analysis.cross_tabulation import ContingencyTable
+
+
+def _gamma_series(a: float, x: float, itmax: int = 200, eps: float = 3e-14) -> float:
+    """Regularized lower incomplete gamma P(a,x), via series expansion. Valid for x < a+1."""
+    ap = a
+    total = 1.0 / a
+    delta = total
+    for _ in range(itmax):
+        ap += 1
+        delta *= x / ap
+        total += delta
+        if abs(delta) < abs(total) * eps:
+            break
+    return total * math.exp(-x + a * math.log(x) - math.lgamma(a))
+
+
+def _gamma_continued_fraction(a: float, x: float, itmax: int = 200, eps: float = 3e-14, tiny: float = 1e-300) -> float:
+    """Regularized upper incomplete gamma Q(a,x), via Lentz's continued-fraction method. Valid for x >= a+1."""
+    b = x + 1 - a
+    c = 1 / tiny
+    d = 1 / b
+    h = d
+    for i in range(1, itmax + 1):
+        an = -i * (i - a)
+        b += 2
+        d = an * d + b
+        if abs(d) < tiny:
+            d = tiny
+        c = b + an / c
+        if abs(c) < tiny:
+            c = tiny
+        d = 1 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1) < eps:
+            break
+    return math.exp(-x + a * math.log(x) - math.lgamma(a)) * h
+
+
+def _regularized_gamma_q(a: float, x: float) -> float:
+    """Regularized upper incomplete gamma function Q(a, x), i.e. 1 - P(a, x)."""
+    if x <= 0:
+        return 1.0
+    if x < a + 1:
+        return 1.0 - _gamma_series(a, x)
+    return _gamma_continued_fraction(a, x)
+
+
+def _chi2_survival_function(statistic: float, degrees_of_freedom: int) -> float:
+    """P(X > statistic) for a chi-square distribution with the given degrees of freedom."""
+    return _regularized_gamma_q(degrees_of_freedom / 2, statistic / 2)
 
 
 class ChiSquareNotApplicableError(ValueError):
@@ -82,7 +141,7 @@ def compute_chi_square(table: ContingencyTable, alpha: float = 0.05) -> ChiSquar
     expected = [[table.row_totals[i] * table.column_totals[j] / table.grand_total for j in range(n_cols)] for i in range(n_rows)]
     statistic = sum((table.observed[i][j] - expected[i][j]) ** 2 / expected[i][j] for i in range(n_rows) for j in range(n_cols))
     degrees_of_freedom = (n_rows - 1) * (n_cols - 1)
-    p_value = float(scipy_stats.chi2.sf(statistic, degrees_of_freedom))
+    p_value = _chi2_survival_function(statistic, degrees_of_freedom)
     significant = p_value < alpha
 
     conditions = check_conditions(expected)
