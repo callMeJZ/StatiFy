@@ -3,6 +3,7 @@ from typing import Annotated
 from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 from sqlalchemy import select
+from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import Session
 
 from app.auth.jwks import SupabaseTokenVerifier, get_token_verifier
@@ -19,11 +20,14 @@ def get_verified_claims(credentials: Annotated[HTTPAuthorizationCredentials | No
 
 
 def get_current_user(claims: Annotated[dict, Depends(get_verified_claims)], db: Annotated[Session, Depends(get_db)]) -> User:
-    user = db.scalar(select(User).where(User.supabase_user_id == claims["sub"]))
-    if user is None:
-        user = User(supabase_user_id=claims["sub"], email=claims.get("email"))
-        db.add(user)
-        db.commit()
-        db.refresh(user)
-    return user
+    try:
+        user = db.scalar(select(User).where(User.supabase_user_id == claims["sub"]))
+        if user is None:
+            user = User(supabase_user_id=claims["sub"], email=claims.get("email"))
+            db.add(user)
+            db.commit()
+            db.refresh(user)
+        return user
+    except SQLAlchemyError:
+        raise HTTPException(status_code=status.HTTP_503_SERVICE_UNAVAILABLE, detail="Database unavailable. Check the backend database connection and try again.") from None
 

@@ -61,6 +61,7 @@ def test_run_chi_square_persists_analysis_result(db_session, owner):
     assert result.significant is True
     assert analysis_result.analysis_type == "chi_square_test_of_independence"
     assert analysis_result.result_payload["chi_square"]["p_value"] == pytest.approx(result.p_value)
+    assert "forced" not in analysis_result.result_payload
 
     stored = service.list_analysis_results(db_session, dataset)
     assert len(stored) == 1
@@ -80,12 +81,11 @@ def test_run_chi_square_rejects_when_conditions_not_met(db_session, owner):
     assert service.list_analysis_results(db_session, dataset) == []
 
 
-def test_run_chi_square_force_true_runs_anyway(db_session, owner):
-    rows = [{"a": "x", "b": "p"}] * 1 + [{"a": "x", "b": "q"}] * 1 + [{"a": "y", "b": "p"}] * 1 + [{"a": "y", "b": "q"}] * 20
-    dataset = dataset_service.create_dataset_from_table(db_session, owner, "Small", "manual", ["a", "b"], rows, column_types={"a": "categorical", "b": "categorical"})
-    result, analysis_result = service.run_chi_square(db_session, dataset, "a", "b", force=True)
-    assert result.conditions.met is False
-    assert analysis_result.id is not None
+def test_run_chi_square_service_has_no_force_bypass(db_session, owner):
+    dataset = _make_dataset(db_session, owner)
+    with pytest.raises(TypeError, match="unexpected keyword argument 'force'"):
+        service.run_chi_square(db_session, dataset, "gender", "response", force=True)
+    assert service.list_analysis_results(db_session, dataset) == []
 
 
 def test_get_analysis_result_requires_dataset_match(db_session, owner):

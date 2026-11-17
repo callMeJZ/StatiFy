@@ -1,3 +1,4 @@
+import math
 from typing import Any, Literal
 
 VariableType = Literal["categorical", "ordinal", "numerical"]
@@ -11,11 +12,13 @@ def is_numeric_value(value: Any) -> bool:
     if isinstance(value, bool):
         return False
     if isinstance(value, (int, float)):
-        return True
+        try:
+            return math.isfinite(value)
+        except OverflowError:
+            return False
     if isinstance(value, str):
         try:
-            float(value.strip())
-            return True
+            return math.isfinite(float(value.strip()))
         except ValueError:
             return False
     return False

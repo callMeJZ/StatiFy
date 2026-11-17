@@ -8,6 +8,8 @@ from app.auth.authorization import get_owned_column, get_owned_dataset, get_owne
 from app.auth.dependencies import get_current_user
 from app.data_processing.parsing import DatasetParseError, parse_upload
 from app.datasets import service
+from app.data_processing.cells import MAX_FILE_BYTES
+from starlette.concurrency import run_in_threadpool
 from app.db.session import get_db
 from app.models import Dataset, DatasetColumn, DatasetRow, User
 from app.schemas.datasets import (
@@ -39,16 +41,18 @@ OwnedRow = Annotated[DatasetRow, Depends(get_owned_row)]
 async def import_dataset(db: DbSession, current_user: CurrentUser, file: Annotated[UploadFile, File()], name: Annotated[str | None, Form()] = None) -> Dataset:
     if file.filename is None:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="A file is required.")
-    file_bytes = await file.read()
+    file_bytes = await file.read(MAX_FILE_BYTES + 1)
+    if len(file_bytes) > MAX_FILE_BYTES:
+        raise HTTPException(413, 'Files must be 25 MB or smaller.')
     if not file_bytes:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="The uploaded file is empty.")
     try:
-        table, source_type = parse_upload(file.filename, file_bytes)
+        table, source_type = await run_in_threadpool(parse_upload, file.filename, file_bytes)
     except DatasetParseError as exc:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from None
     dataset_name = name or file.filename
-    dataset = service.create_dataset_from_table(db, current_user, dataset_name, source_type, table.column_names, table.rows)
-    return service.get_dataset_with_columns(db, dataset)
+    dataset = await run_in_threadpool(service.create_dataset_from_table, db, current_user, dataset_name, source_type, table.column_names, table.rows)
+    return await run_in_threadpool(service.get_dataset_with_columns, db, dataset)
 
 
 @router.post("/manual", response_model=DatasetDetailResponse, status_code=status.HTTP_201_CREATED)
@@ -62,8 +66,8 @@ def create_manual_dataset(payload: ManualDatasetCreate, db: DbSession, current_u
 
 
 @router.get("", response_model=list[DatasetListItem])
-def list_datasets(db: DbSession, current_user: CurrentUser) -> list[Dataset]:
-    return service.list_datasets(db, current_user)
+def list_datasets(db: DbSession, current_user: CurrentUser, limit: Annotated[int, Query(ge=1, le=200)] = 50, offset: Annotated[int, Query(ge=0)] = 0) -> list[Dataset]:
+    return service.list_datasets(db, current_user, limit=limit, offset=offset)
 
 
 @router.get("/{dataset_id}", response_model=DatasetDetailResponse)

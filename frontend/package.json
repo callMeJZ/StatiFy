@@ -4,11 +4,13 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite",
+    "dev": "node scripts/dev.mjs",
+    "dev:frontend": "vite",
     "build": "tsc -b && vite build",
     "test": "vitest run"
   },
   "dependencies": {
+    "@supabase/supabase-js": "2.117.1",
     "react": "^19.1.1",
     "react-dom": "^19.1.1"
   },
@@ -24,4 +26,3 @@
     "vitest": "^3.2.4"
   }
 }
-

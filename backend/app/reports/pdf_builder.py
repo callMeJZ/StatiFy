@@ -10,28 +10,32 @@ backend. Do not implement separate calculation logic specifically for PDF genera
 """
 
 import io
+from html import escape
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
 from reportlab.graphics.charts.barcharts import VerticalBarChart
-from reportlab.graphics.shapes import Drawing
+from reportlab.graphics.shapes import Circle, Drawing, Line, String
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import LETTER
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.lib.units import inch
-from reportlab.platypus import PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
+from reportlab.platypus import KeepTogether, PageBreak, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle
 
 from app.data_processing.validation import DatasetSummary
+from app.reports.report_cover import draw_analysis_cover, draw_detail_page, draw_report_cover
+from app.reports.regression_calculations import multiple_regression_calculations
+from app.reports.regression_plots import plot_specs, scatter_drawing
 from app.statistics.descriptive import DescriptiveStatistics
 
 MAX_CHART_CATEGORIES = 10
 
-BRAND_COLOR = colors.HexColor("#4C6EF5")
-GRID_COLOR = colors.HexColor("#DDDDDD")
-STRIPE_COLOR = colors.HexColor("#F5F6FA")
+BRAND_COLOR = colors.HexColor("#6735EF")
+GRID_COLOR = colors.HexColor("#DDE2F8")
+STRIPE_COLOR = colors.HexColor("#F7F7FF")
 WARNING_COLOR = colors.HexColor("#B54708")
-NOTE_COLOR = colors.HexColor("#555555")
+NOTE_COLOR = colors.HexColor("#58658B")
 
 
 @dataclass
@@ -46,12 +50,29 @@ class ReportAnalysisEntry:
 
 def _styles():
     styles = getSampleStyleSheet()
-    styles.add(ParagraphStyle(name="StatiFyTitle", parent=styles["Title"], fontSize=20, spaceAfter=6))
-    styles.add(ParagraphStyle(name="StatiFySection", parent=styles["Heading2"], spaceBefore=16, spaceAfter=8))
-    styles.add(ParagraphStyle(name="StatiFySubsection", parent=styles["Heading3"], spaceBefore=10, spaceAfter=6))
+    styles["Normal"].textColor = colors.HexColor("#121A46")
+    styles["Normal"].leading = 12
+    styles.add(ParagraphStyle(name="StatiFyTitle", parent=styles["Title"], textColor=colors.HexColor("#121A46"), fontSize=20, spaceAfter=6))
+    styles.add(ParagraphStyle(name="StatiFySection", parent=styles["Heading2"], textColor=colors.HexColor("#121A46"), fontSize=15, spaceBefore=16, spaceAfter=8))
+    styles.add(ParagraphStyle(name="StatiFySubsection", parent=styles["Heading3"], textColor=colors.HexColor("#281974"), fontSize=11, spaceBefore=10, spaceAfter=6))
     styles.add(ParagraphStyle(name="StatiFyNote", parent=styles["Normal"], textColor=NOTE_COLOR, fontSize=9))
     styles.add(ParagraphStyle(name="StatiFyWarning", parent=styles["Normal"], textColor=WARNING_COLOR))
     return styles
+
+
+_CELL_STYLE = ParagraphStyle(
+    name="StatiFyTableCell",
+    fontName="Helvetica",
+    fontSize=8,
+    leading=10,
+    textColor=colors.HexColor("#121A46"),
+    splitLongWords=1,
+)
+
+
+def _cell(value: Any) -> Paragraph:
+    """Wrap user-provided text in fixed-width detail tables."""
+    return Paragraph(escape(str(value)), _CELL_STYLE)
 
 
 def _frequency_chart(frequency: dict[str, int]) -> Drawing:
@@ -59,11 +80,11 @@ def _frequency_chart(frequency: dict[str, int]) -> Drawing:
     labels = [str(k) for k, _ in items]
     values = [v for _, v in items]
 
-    drawing = Drawing(420, 190)
+    drawing = Drawing(420, 150)
     chart = VerticalBarChart()
     chart.x = 50
-    chart.y = 40
-    chart.height = 130
+    chart.y = 35
+    chart.height = 95
     chart.width = 340
     chart.data = [values]
     chart.categoryAxis.categoryNames = labels
@@ -78,9 +99,9 @@ def _frequency_chart(frequency: dict[str, int]) -> Drawing:
 
 def _dataset_info_table(dataset_name: str, dataset_id: str, source_type: str, row_count: int, column_count: int, generated_at: datetime) -> Table:
     data = [
-        ["Dataset name", dataset_name],
-        ["Dataset ID", dataset_id],
-        ["Source", source_type],
+        ["Dataset name", _cell(dataset_name)],
+        ["Dataset ID", _cell(dataset_id)],
+        ["Source", _cell(source_type)],
         ["Rows", str(row_count)],
         ["Columns", str(column_count)],
         ["Report generated", generated_at.strftime("%Y-%m-%d %H:%M UTC")],
@@ -104,7 +125,7 @@ def _quality_summary_table(summary: DatasetSummary) -> Table:
     header = ["Column", "Type", "N", "Missing", "Invalid", "Unique"]
     rows = [header]
     for c in summary.columns:
-        rows.append([c.name, c.variable_type or "unclassified", str(c.total_count), str(c.missing_count), str(c.invalid_count), str(c.unique_count)])
+        rows.append([_cell(c.name), _cell(c.variable_type or "unclassified"), str(c.total_count), str(c.missing_count), str(c.invalid_count), str(c.unique_count)])
     table = Table(rows, colWidths=[110, 80, 45, 60, 55, 60])
     table.setStyle(
         TableStyle(
@@ -129,12 +150,18 @@ def _format_number(value: Any) -> str:
     return str(value)
 
 
+def _format_probability(value: float | None) -> str:
+    if value is None:
+        return "Unavailable"
+    return "< 0.0001" if 0 <= value < .0001 else _format_number(value)
+
+
 def _descriptive_stats_table(stats: DescriptiveStatistics) -> Table:
     rows = [
         ["N", str(stats.n)],
         ["Missing", str(stats.missing_count)],
         ["Invalid", str(stats.invalid_count)],
-        ["Mode", ", ".join(str(m) for m in stats.mode) if stats.mode else "(no mode)"],
+        ["Mode", _cell(", ".join(str(m) for m in stats.mode) if stats.mode else "(no mode)")],
     ]
     if stats.variable_type == "numerical":
         rows += [
@@ -152,9 +179,10 @@ def _descriptive_stats_table(stats: DescriptiveStatistics) -> Table:
             [
                 ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
                 ("FONTSIZE", (0, 0), (-1, -1), 8.5),
-                ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#EEEEEE")),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-                ("TOPPADDING", (0, 0), (-1, -1), 3),
+                ("GRID", (0, 0), (-1, -1), 0.3, GRID_COLOR),
+                ("ROWBACKGROUNDS", (0, 0), (-1, -1), [colors.white, STRIPE_COLOR]),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
             ]
         )
     )
@@ -192,41 +220,410 @@ def _contingency_table(payload: dict) -> Table:
     return table
 
 
+def _kv_table(rows: list[list[str]], col_widths: tuple[int, int] = (170, 250)) -> Table:
+    """Helper: a two-column key-value table with consistent styling."""
+    table = Table([[_cell(label), _cell(value)] for label, value in rows], colWidths=list(col_widths))
+    table.setStyle(
+        TableStyle(
+            [
+                ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
+                ("FONTSIZE", (0, 0), (-1, -1), 8.5),
+                ("GRID", (0, 0), (-1, -1), 0.3, GRID_COLOR),
+                ("ROWBACKGROUNDS", (0, 0), (-1, -1), [colors.white, STRIPE_COLOR]),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 4),
+                ("TOPPADDING", (0, 0), (-1, -1), 4),
+            ]
+        )
+    )
+    return table
+
+
+# ---------------------------------------------------------------------------
+# Chi-Square section  (existing, preserved)
+# ---------------------------------------------------------------------------
+
 def _chi_square_section(entry: ReportAnalysisEntry, styles) -> list:
     payload = entry.result_payload
     ct = payload["contingency_table"]
     cs = payload["chi_square"]
     story = [
-        Paragraph(f"Chi-Square Test of Independence: {ct['row_variable']} \u00d7 {ct['column_variable']}", styles["StatiFySubsection"]),
+        Paragraph(f"Chi-Square Test of Independence: {escape(str(ct['row_variable']))} \u00d7 {escape(str(ct['column_variable']))}", styles["StatiFySubsection"]),
         _contingency_table(ct),
         Spacer(1, 8),
-        Table(
-            [
-                ["Chi-square statistic", f"{cs['statistic']:.4f}"],
-                ["Degrees of freedom", str(cs["degrees_of_freedom"])],
-                ["p-value", f"{cs['p_value']:.4f}"],
-                ["Significance level (\u03b1)", str(cs["alpha"])],
-                ["Decision", cs["decision"]],
-            ],
-            colWidths=[170, 250],
-            style=TableStyle(
-                [
-                    ("FONTNAME", (0, 0), (0, -1), "Helvetica-Bold"),
-                    ("FONTSIZE", (0, 0), (-1, -1), 8.5),
-                    ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#EEEEEE")),
-                ]
-            ),
-        ),
+        _kv_table([
+            ["Chi-square statistic", f"{cs['statistic']:.4f}"],
+            ["Degrees of freedom", str(cs["degrees_of_freedom"])],
+            ["p-value", _format_probability(cs["p_value"])],
+            ["Significance level (\u03b1)", str(cs["alpha"])],
+            ["Decision", cs["decision"]],
+        ]),
         Spacer(1, 6),
-        Paragraph(f"<b>Interpretation:</b> {cs['interpretation']}", styles["Normal"]),
+        Paragraph(f"<b>Interpretation:</b> {escape(str(cs['interpretation']))}", styles["Normal"]),
     ]
     conditions = cs["conditions"]
     if not conditions["met"]:
         story.append(Spacer(1, 6))
         warning_text = " ".join(conditions["warnings"])
-        story.append(Paragraph(f"<b>Caution:</b> {warning_text}", styles["StatiFyWarning"]))
+        story.append(Paragraph(f"<b>Caution:</b> {escape(str(warning_text))}", styles["StatiFyWarning"]))
     story.append(Spacer(1, 14))
     return story
+
+
+# ---------------------------------------------------------------------------
+# T-test sections
+# ---------------------------------------------------------------------------
+
+def _ttest_section(entry: ReportAnalysisEntry, styles) -> list:
+    """Render any of the three t-test types."""
+    p = entry.result_payload
+    atype = entry.analysis_type
+
+    if atype == "one_sample_ttest":
+        title = f"One-Sample t-Test: {p['variable']}"
+        rows = [
+            ["Variable", p["variable"]],
+            ["n", str(p["n"])],
+            ["Mean", _format_number(p["mean"])],
+            ["Reference value", _format_number(p["reference_value"])],
+            ["Mean difference", _format_number(p["mean_difference"])],
+            ["t-statistic", _format_number(p["t_statistic"])],
+            ["Degrees of freedom", str(p["degrees_of_freedom"])],
+            ["p-value", _format_probability(p["p_value"])],
+            ["Significance level (\u03b1)", str(p["alpha"])],
+            ["Confidence interval", str(p.get("confidence_interval", ""))],
+            ["Decision", p["decision"]],
+        ]
+    elif atype == "independent_ttest":
+        title = f"Independent-Samples t-Test: {p['numerical_variable']} by {p['grouping_variable']}"
+        labels = p.get("group_labels", [])
+        rows = [
+            ["Numerical variable", p["numerical_variable"]],
+            ["Grouping variable", p["grouping_variable"]],
+            ["Groups", ", ".join(labels)],
+        ]
+        for i, lbl in enumerate(labels):
+            rows.append([f"  {lbl} â€” n", str(p["group_ns"][i])])
+            rows.append([f"  {lbl} â€” Mean", _format_number(p["group_means"][i])])
+            rows.append([f"  {lbl} â€” SD", _format_number(p["group_std_devs"][i])])
+        rows += [
+            ["Mean difference", _format_number(p["mean_difference"])],
+            ["Variant", p.get("variant", "")],
+            ["t-statistic", _format_number(p["t_statistic"])],
+            ["Degrees of freedom", _format_number(p["degrees_of_freedom"])],
+            ["p-value", _format_probability(p["p_value"])],
+            ["Significance level (\u03b1)", str(p["alpha"])],
+            ["Confidence interval", str(p.get("confidence_interval", ""))],
+            ["Decision", p["decision"]],
+        ]
+    elif atype == "paired_ttest":
+        title = f"Paired-Samples t-Test: {p['variable1']} vs {p['variable2']}"
+        rows = [
+            ["Variable 1", p["variable1"]],
+            ["Variable 2", p["variable2"]],
+            ["n (pairs)", str(p["n_pairs"])],
+            ["Mean 1", _format_number(p["mean1"])],
+            ["Mean 2", _format_number(p["mean2"])],
+            ["Mean difference", _format_number(p["mean_difference"])],
+            ["SD of differences", _format_number(p.get("std_dev_difference"))],
+            ["t-statistic", _format_number(p["t_statistic"])],
+            ["Degrees of freedom", str(p["degrees_of_freedom"])],
+            ["p-value", _format_probability(p["p_value"])],
+            ["Significance level (\u03b1)", str(p["alpha"])],
+            ["Confidence interval", str(p.get("confidence_interval", ""))],
+            ["Decision", p["decision"]],
+        ]
+    else:
+        return []
+
+    story = [
+        Paragraph(escape(title), styles["StatiFySubsection"]),
+        _kv_table(rows),
+        Spacer(1, 6),
+        Paragraph(f"<b>Interpretation:</b> {escape(str(p['interpretation']))}", styles["Normal"]),
+    ]
+
+    # Conditions / warnings
+    conditions = p.get("conditions", {})
+    warns = conditions.get("additional_warnings", [])
+    normality = conditions.get("normality_note", conditions.get("normality_notes", ""))
+    if isinstance(normality, str) and normality:
+        story.append(Paragraph(f"<i>Normality: {escape(str(normality))}</i>", styles["StatiFyNote"]))
+    elif isinstance(normality, dict):
+        for key, note in normality.items():
+            story.append(Paragraph(f"<i>{escape(str(key))}: {escape(str(note))}</i>", styles["StatiFyNote"]))
+    variance_note = conditions.get("variance_note", "")
+    if variance_note:
+        story.append(Paragraph(f"<i>{escape(str(variance_note))}</i>", styles["StatiFyNote"]))
+    for w in warns:
+        story.append(Paragraph(f"<b>Warning:</b> {escape(str(w))}", styles["StatiFyWarning"]))
+
+    story.append(Spacer(1, 14))
+    return story
+
+
+# ---------------------------------------------------------------------------
+# ANOVA section
+# ---------------------------------------------------------------------------
+
+def _anova_section(entry: ReportAnalysisEntry, styles) -> list:
+    p = entry.result_payload
+    title = f"One-Way ANOVA: {p['numerical_variable']} by {p['grouping_variable']}"
+
+    # Group summaries table
+    gs_header = ["Group", "n", "Mean", "SD", "Min", "Max"]
+    gs_rows = [gs_header]
+    for g in p.get("group_summaries", []):
+        gs_rows.append([
+            g["label"], str(g["n"]), _format_number(g["mean"]),
+            _format_number(g["std_dev"]), _format_number(g["minimum"]),
+            _format_number(g["maximum"]),
+        ])
+    gs_table = Table(gs_rows, colWidths=[80, 40, 70, 70, 70, 70])
+    gs_table.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), BRAND_COLOR),
+        ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+        ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+        ("FONTSIZE", (0, 0), (-1, -1), 8),
+        ("GRID", (0, 0), (-1, -1), 0.4, GRID_COLOR),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, STRIPE_COLOR]),
+    ]))
+
+    story = [
+        Paragraph(escape(title), styles["StatiFySubsection"]),
+        Paragraph("<b>Group Summaries:</b>", styles["Normal"]),
+        gs_table,
+        Spacer(1, 8),
+        _kv_table([
+            ["F-statistic", _format_number(p["f_statistic"])],
+            ["df (between)", str(p["df_between"])],
+            ["df (within)", str(p["df_within"])],
+            ["p-value", _format_probability(p["p_value"])],
+            ["Significance level (\u03b1)", str(p["alpha"])],
+            ["Decision", p["decision"]],
+        ]),
+        Spacer(1, 6),
+        Paragraph(f"<b>Interpretation:</b> {escape(str(p['interpretation']))}", styles["Normal"]),
+    ]
+
+    # Post-hoc
+    post_hoc = p.get("post_hoc")
+    if post_hoc:
+        story.append(Spacer(1, 8))
+        story.append(Paragraph("<b>Post-Hoc Pairwise Comparisons (Bonferroni-corrected):</b>", styles["Normal"]))
+        ph_header = ["Comparison", "Mean Diff", "t", "p-value", "Sig."]
+        ph_rows = [ph_header]
+        for ph in post_hoc:
+            ph_rows.append([
+                f"{ph['group1']} vs {ph['group2']}",
+                _format_number(ph["mean_difference"]),
+                _format_number(ph["t_statistic"]),
+                _format_probability(ph["p_value"]),
+                "Yes" if ph["significant"] else "No",
+            ])
+        ph_table = Table(ph_rows, colWidths=[120, 70, 70, 70, 40])
+        ph_table.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), BRAND_COLOR),
+            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
+            ("FONTNAME", (0, 0), (-1, 0), "Helvetica-Bold"),
+            ("FONTSIZE", (0, 0), (-1, -1), 8),
+            ("GRID", (0, 0), (-1, -1), 0.4, GRID_COLOR),
+        ]))
+        story.append(ph_table)
+
+    # Conditions
+    conditions = p.get("conditions", {})
+    variance_note = conditions.get("variance_note", "")
+    if variance_note:
+        story.append(Spacer(1, 4))
+        story.append(Paragraph(f"<i>{escape(str(variance_note))}</i>", styles["StatiFyNote"]))
+    for w in conditions.get("additional_warnings", []):
+        story.append(Paragraph(f"<b>Warning:</b> {escape(str(w))}", styles["StatiFyWarning"]))
+
+    story.append(Spacer(1, 14))
+    return story
+
+
+# ---------------------------------------------------------------------------
+# Regression section
+# ---------------------------------------------------------------------------
+
+def _regression_section(entry: ReportAnalysisEntry, styles) -> list:
+    p = entry.result_payload
+    title = f"Simple Linear Regression: {p['outcome']} ~ {p['predictor']}"
+
+    story = [
+        Paragraph(escape(title), styles["StatiFySubsection"]),
+        _kv_table([
+            ["Predictor (X)", p["predictor"]],
+            ["Outcome (Y)", p["outcome"]],
+            ["n", str(p["n"])],
+            ["Equation", p["equation"].replace("\u0176", "Predicted Y")],
+            ["Slope (beta1)", _format_number(p["slope"])],
+            ["Intercept (beta0)", _format_number(p["intercept"])],
+            ["R\u00b2", _format_number(p["r_squared"])],
+            ["Adjusted R\u00b2", _format_number(p["adjusted_r_squared"])],
+            ["Std. Error (estimate)", _format_number(p["standard_error_estimate"])],
+            ["Std. Error (slope)", _format_number(p["standard_error_slope"])],
+            ["F-statistic", _format_number(p["f_statistic"])],
+            ["F p-value", _format_probability(p["f_p_value"])],
+            ["t-statistic (slope)", _format_number(p["t_statistic"])],
+            ["t p-value (slope)", _format_probability(p["t_p_value"])],
+            ["Significance level (\u03b1)", str(p["alpha"])],
+            ["Slope CI", str(p.get("slope_confidence_interval", ""))],
+            ["Decision", p["decision"]],
+        ]),
+        Spacer(1, 6),
+        Paragraph(f"<b>Interpretation:</b> {escape(str(p['interpretation']))}", styles["Normal"]),
+    ]
+
+    conditions = p.get("conditions", {})
+    r2_note = conditions.get("r_squared_note", "")
+    if r2_note:
+        story.append(Paragraph(f"<i>{escape(str(r2_note))}</i>", styles["StatiFyNote"]))
+    normality_note = conditions.get("normality_note", "")
+    if normality_note:
+        story.append(Paragraph(escape(str(normality_note)), styles["StatiFyNote"]))
+    for w in conditions.get("additional_warnings", []):
+        story.append(Paragraph(f"<b>Warning:</b> {escape(str(w))}", styles["StatiFyWarning"]))
+
+    story.append(Spacer(1, 14))
+    return story
+
+
+# ---------------------------------------------------------------------------
+# Analysis type dispatch
+# ---------------------------------------------------------------------------
+
+def _multiple_regression_section(entry: ReportAnalysisEntry, styles) -> list:
+    p = entry.result_payload
+    story = [Paragraph(escape(f"Multiple Linear Regression: {p['outcome']}"), styles["StatiFySubsection"]), _kv_table([
+        ["Dependent variable (Y)", p["outcome"]],
+        ["Independent variables (X)", ", ".join(p["predictors"])],
+        ["Complete observations / excluded", f"{p['n']} / {p['excluded_rows']}"],
+        ["Equation", p["equation"]],
+        ["R-squared / adjusted R-squared", f"{_format_number(p['r_squared'])} / {_format_number(p['adjusted_r_squared'])}"],
+        ["F statistic / p-value", f"{_format_number(p['f_statistic'])} / {_format_probability(p['f_p_value'])}"],
+        ["Residual degrees of freedom", str(p["degrees_of_freedom"])],
+        ["Standard error of estimate", _format_number(p["standard_error_estimate"])],
+        ["Significance level", str(p["alpha"])],
+        ["Decision", p["decision"]],
+    ]), Spacer(1, 10)]
+    rows = [["Variable", "Coefficient", "Std. error", "t", "p-value", "Confidence interval", "VIF"]]
+    for c in p["coefficients"]:
+        rows.append([c["variable"] + (" (intercept)" if c["is_intercept"] else ""), *[_format_number(c[key]) for key in ("estimate", "standard_error", "t_statistic")], _format_probability(c["p_value"]), ", ".join(_format_number(v) for v in c["confidence_interval"]) or "Unavailable", _format_number(c["vif"])])
+    table = Table([[_cell(value) for value in row] for row in rows], colWidths=[100, 65, 60, 40, 55, 100, 40], repeatRows=1)
+    table.setStyle(TableStyle([("BACKGROUND", (0, 0), (-1, 0), STRIPE_COLOR), ("LINEBELOW", (0, 0), (-1, -1), .4, GRID_COLOR), ("VALIGN", (0, 0), (-1, -1), "TOP"), ("TOPPADDING", (0, 0), (-1, -1), 6), ("BOTTOMPADDING", (0, 0), (-1, -1), 6)]))
+    story.extend([table, Spacer(1, 8), Paragraph(escape(p["interpretation"]), styles["Normal"]), Paragraph(escape(p["conditions"]["normality_note"]), styles["StatiFyNote"])])
+    for warning in p["conditions"]["additional_warnings"]:
+        story.append(Paragraph(f"<b>Warning:</b> {escape(warning)}", styles["StatiFyWarning"]))
+    story.append(Spacer(1, 14))
+    story.extend(_multiple_regression_plots(entry, styles))
+    story.extend(multiple_regression_calculations(p, styles))
+    return story
+
+
+_ANALYSIS_RENDERERS = {
+    "multiple_linear_regression": _multiple_regression_section,
+    "chi_square_test_of_independence": _chi_square_section,
+    "one_sample_ttest": _ttest_section,
+    "independent_ttest": _ttest_section,
+    "paired_ttest": _ttest_section,
+    "one_way_anova": _anova_section,
+    "simple_linear_regression": _regression_section,
+}
+
+
+# ---------------------------------------------------------------------------
+# Main builder  (existing signature preserved)
+# ---------------------------------------------------------------------------
+
+def _multiple_regression_plots(entry, styles):
+    plots = []
+    for spec in plot_specs(entry.result_payload):
+        title = f"{spec['kind']} Plot" + (f": {spec['x_label']}" if spec["kind"] == "Correlation" else "")
+        caption = f"Showing {len(spec['pairs'])} of {spec['n']} stored observations; identical pairs may overlap. The saved model used {spec['n']} complete observations. "
+        caption += (f"Pairwise Pearson r = {spec['trend']['pearson_r']:.4f}; the trend is not adjusted for the other predictors."
+                    if spec["trend"] else "The horizontal line marks zero prediction error." if spec["kind"] == "Residual" else "Rerun this analysis to include correlation plotting data.")
+        plots.append(KeepTogether([Paragraph(escape(title), styles["StatiFySubsection"]), scatter_drawing(spec), Paragraph(escape(caption), styles["StatiFyNote"]), Spacer(1, 14)]))
+    return plots
+
+
+def _analysis_plot(entry: ReportAnalysisEntry) -> list:
+    p = entry.result_payload
+    multiple = entry.analysis_type == "multiple_linear_regression"
+    if entry.analysis_type not in {"simple_linear_regression", "multiple_linear_regression"}:
+        return []
+    xs = p.get("fitted_y" if multiple else "observed_x", [])
+    ys = p.get("residuals" if multiple else "observed_y", [])
+    if not xs or len(xs) != len(ys):
+        return []
+    import math
+    pairs = [(x, y) for x, y in zip(xs, ys) if isinstance(x, (int, float)) and isinstance(y, (int, float)) and math.isfinite(x) and math.isfinite(y)]
+    if not pairs:
+        return []
+    x_min, x_max = min(x for x, _ in pairs), max(x for x, _ in pairs)
+    y_min, y_max = min(y for _, y in pairs), max(y for _, y in pairs)
+    fitted_line = p.get("fitted_line", {})
+    if multiple:
+        y_min, y_max = min(0, y_min), max(0, y_max)
+    elif fitted_line:
+        y_min = min(y_min, fitted_line["y_min"], fitted_line["y_max"])
+        y_max = max(y_max, fitted_line["y_min"], fitted_line["y_max"])
+    if x_min == x_max:
+        x_min, x_max = x_min - .5, x_max + .5
+    if y_min == y_max:
+        y_min, y_max = y_min - .5, y_max + .5
+    x_pos = lambda value: 45 + (value - x_min) / (x_max - x_min) * 380
+    y_pos = lambda value: 38 + (value - y_min) / (y_max - y_min) * 140
+    chart = Drawing(460, 210)
+    chart.add(Line(45, 38, 45, 178, strokeColor=NOTE_COLOR))
+    chart.add(Line(45, 38, 425, 38, strokeColor=NOTE_COLOR))
+    if multiple:
+        chart.add(Line(45, y_pos(0), 425, y_pos(0), strokeColor=BRAND_COLOR))
+        chart.add(String(428, y_pos(0), "0", fontName="Helvetica", fontSize=8, fillColor=NOTE_COLOR))
+    elif fitted_line:
+        chart.add(Line(x_pos(fitted_line["x_min"]), y_pos(fitted_line["y_min"]), x_pos(fitted_line["x_max"]), y_pos(fitted_line["y_max"]), strokeColor=BRAND_COLOR))
+    step = max(1, math.ceil(len(pairs) / 120))
+    for x, y in pairs[::step]:
+        chart.add(Circle(x_pos(x), y_pos(y), 2.3, fillColor=BRAND_COLOR, strokeColor=None))
+    chart.add(String(45, 22, _format_number(x_min), fontName="Helvetica", fontSize=8, fillColor=NOTE_COLOR))
+    chart.add(String(425, 22, _format_number(x_max), textAnchor="end", fontName="Helvetica", fontSize=8, fillColor=NOTE_COLOR))
+    chart.add(String(38, 175, _format_number(y_max), textAnchor="end", fontName="Helvetica", fontSize=8, fillColor=NOTE_COLOR))
+    chart.add(String(38, 38, _format_number(y_min), textAnchor="end", fontName="Helvetica", fontSize=8, fillColor=NOTE_COLOR))
+    chart.add(String(235, 5, "Predicted outcome" if multiple else "Predictor (X)", textAnchor="middle", fontName="Helvetica", fontSize=9, fillColor=NOTE_COLOR))
+    chart.add(String(45, 192, "Residual (actual - predicted)" if multiple else "Observed outcome (Y)", fontName="Helvetica", fontSize=9, fillColor=NOTE_COLOR))
+    return [KeepTogether([chart, Paragraph(f"Showing {len(pairs[::step])} stored observation points. The saved model used {p.get('n', len(pairs))} complete observations.", _CELL_STYLE)])]
+
+
+def build_analysis_result_pdf(dataset_name: str, dataset_id: str, entry: ReportAnalysisEntry, generated_at: datetime, historical: bool = False) -> bytes:
+    """Export one saved calculation, without substituting current dataset statistics."""
+    renderer = _ANALYSIS_RENDERERS.get(entry.analysis_type)
+    if renderer is None:
+        raise ValueError("This saved analysis type does not support PDF export.")
+    buffer = io.BytesIO()
+    styles = _styles()
+    doc = SimpleDocTemplate(buffer, pagesize=LETTER, leftMargin=.6 * inch, rightMargin=.6 * inch, topMargin=.72 * inch, bottomMargin=.65 * inch)
+    story = [Spacer(1, 1), PageBreak(), Paragraph("Analysis Result", styles["StatiFyTitle"]), _kv_table([
+        ["Dataset", dataset_name], ["Dataset ID", dataset_id], ["Analysis result ID", entry.id],
+        ["Analysis saved", entry.created_at.strftime("%Y-%m-%d %H:%M UTC")],
+        ["PDF exported", generated_at.strftime("%Y-%m-%d %H:%M UTC")],
+    ]), Spacer(1, 10)]
+    if historical:
+        story.extend([Paragraph("<b>Historical result:</b> The dataset has changed or this saved result has no verified data version. This PDF preserves the original saved calculation. Rerun the analysis before using it as evidence for the current dataset.", styles["StatiFyWarning"]), Spacer(1, 10)])
+    story.extend(renderer(entry, styles))
+    plots = _analysis_plot(entry) if entry.analysis_type != "multiple_linear_regression" else []
+    if plots:
+        title = "Residual Plot" if entry.analysis_type == "multiple_linear_regression" else "Scatter Plot"
+        story.append(KeepTogether([Paragraph(title, styles["StatiFySection"]), *plots]))
+    doc.build(
+        story,
+        onFirstPage=lambda canvas, document: draw_analysis_cover(
+            canvas, document, dataset_name=dataset_name, generated_at=generated_at,
+            entry=entry, historical=historical,
+        ),
+        onLaterPages=draw_detail_page,
+    )
+    return buffer.getvalue()
 
 
 def build_report_pdf(
@@ -239,51 +636,81 @@ def build_report_pdf(
     quality_summary: DatasetSummary,
     descriptive_stats: list[DescriptiveStatistics],
     analysis_results: list[ReportAnalysisEntry],
+    dataset_fingerprint: str | None = None,
+    stale_analysis_count: int = 0,
+    omitted_analysis_count: int = 0,
 ) -> bytes:
     """Render the full PDF and return its bytes. Consumes only pre-computed inputs (see module docstring)."""
     buffer = io.BytesIO()
-    doc = SimpleDocTemplate(buffer, pagesize=LETTER, leftMargin=0.6 * inch, rightMargin=0.6 * inch, topMargin=0.6 * inch, bottomMargin=0.6 * inch)
+    doc = SimpleDocTemplate(buffer, pagesize=LETTER, leftMargin=0.6 * inch, rightMargin=0.6 * inch, topMargin=0.72 * inch, bottomMargin=0.65 * inch)
     styles = _styles()
-    story: list = []
-
-    story.append(Paragraph("Statistical Analysis Report", styles["StatiFyTitle"]))
-    story.append(Paragraph("Generated by StatiFy", styles["StatiFyNote"]))
-    story.append(Spacer(1, 12))
+    # The cover is drawn from the same precomputed values as the detail pages.
+    # A tiny flowable reserves its page before the complete report begins.
+    story: list = [Spacer(1, 1), PageBreak()]
 
     story.append(Paragraph("Dataset Information", styles["StatiFySection"]))
     story.append(_dataset_info_table(dataset_name, dataset_id, source_type, row_count, column_count, generated_at))
+    if dataset_fingerprint:
+        story.append(Paragraph(f"Data version: {escape(dataset_fingerprint)}", styles["StatiFyNote"]))
+    if stale_analysis_count:
+        story.append(Paragraph(f"{escape(str(stale_analysis_count))} saved analysis result(s) excluded because their data version is old or unknown. Run those analyses again to include them.", styles["StatiFyWarning"]))
     story.append(Spacer(1, 10))
 
     story.append(Paragraph("Data Quality Summary", styles["StatiFySubsection"]))
+    if omitted_analysis_count:
+        story.append(Paragraph(f"Only the latest 100 saved analyses were considered. {omitted_analysis_count} older result(s) omitted. Select a smaller set of results for additional reports.", styles["StatiFyNote"]))
     if quality_summary.columns:
         story.append(_quality_summary_table(quality_summary))
     else:
         story.append(Paragraph("No columns to summarize.", styles["Normal"]))
-    story.append(PageBreak())
+    story.append(Spacer(1, 10))
 
     story.append(Paragraph("Descriptive Statistics", styles["StatiFySection"]))
     if not descriptive_stats:
         story.append(Paragraph("No columns available for descriptive statistics.", styles["Normal"]))
     for stats in descriptive_stats:
-        story.append(Paragraph(f"{stats.column} ({stats.variable_type or 'unclassified'})", styles["StatiFySubsection"]))
-        story.append(_descriptive_stats_table(stats))
-        if stats.frequency:
+        story.append(KeepTogether([
+            Paragraph(f"{escape(str(stats.column))} ({escape(str(stats.variable_type or 'unclassified'))})", styles["StatiFySubsection"]),
+            _descriptive_stats_table(stats),
+        ]))
+        # A bar for every unique numerical value adds little to a research
+        # report and can fill pages with visually identical bars. The cover
+        # still previews an available distribution; category charts remain in
+        # the detailed section.
+        chart_is_useful = stats.variable_type != "numerical" or (
+            stats.frequency and max(stats.frequency.values()) > 1
+        )
+        if stats.frequency and chart_is_useful:
             story.append(Spacer(1, 6))
             story.append(_frequency_chart(stats.frequency))
         for note in stats.notes:
-            story.append(Paragraph(f"<i>{note}</i>", styles["StatiFyNote"]))
+            story.append(Paragraph(f"<i>{escape(str(note))}</i>", styles["StatiFyNote"]))
         story.append(Spacer(1, 14))
 
     if analysis_results:
-        story.append(PageBreak())
+        story.append(Spacer(1, 10))
         story.append(Paragraph("Statistical Analysis Results", styles["StatiFySection"]))
         for entry in analysis_results:
-            if entry.analysis_type == "chi_square_test_of_independence":
-                story.extend(_chi_square_section(entry, styles))
+            renderer = _ANALYSIS_RENDERERS.get(entry.analysis_type)
+            if renderer:
+                story.extend(renderer(entry, styles))
             else:
-                story.append(Paragraph(f"{entry.analysis_type} (id: {entry.id})", styles["StatiFySubsection"]))
+                story.append(Paragraph(f"{escape(str(entry.analysis_type))} (id: {escape(str(entry.id))})", styles["StatiFySubsection"]))
                 story.append(Paragraph("Result data is available via the API; no PDF renderer is registered yet for this analysis type.", styles["StatiFyNote"]))
                 story.append(Spacer(1, 10))
 
-    doc.build(story)
+    doc.build(
+        story,
+        onFirstPage=lambda canvas, document: draw_report_cover(
+            canvas, document,
+            dataset_name=dataset_name,
+            generated_at=generated_at,
+            row_count=row_count,
+            column_count=column_count,
+            quality_summary=quality_summary,
+            descriptive_stats=descriptive_stats,
+            analysis_results=analysis_results,
+        ),
+        onLaterPages=draw_detail_page,
+    )
     return buffer.getvalue()

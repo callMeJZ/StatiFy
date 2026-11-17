@@ -48,6 +48,17 @@ def test_parse_upload_rejects_unsupported_extension():
         parse_upload("data.txt", b"a,b\n1,2\n")
 
 
+def test_parse_upload_rejects_legacy_xls_format():
+    with pytest.raises(DatasetParseError, match="legacy .xls format"):
+        parse_upload("data.xls", b"fake-xls-content")
+
+
+def test_parse_upload_accepts_xlsx_extension():
+    # We can't easily create a valid xlsx in tests, but verify .xlsx routes to parse_excel
+    with pytest.raises(DatasetParseError, match="Could not read"):
+        parse_upload("data.xlsx", b"not-a-real-xlsx")
+
+
 def test_detect_column_type_numerical_when_all_values_numeric():
     assert detect_column_type([1, 2, 3.5, "4"]) == "numerical"
 

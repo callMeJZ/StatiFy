@@ -1,5 +1,6 @@
 from functools import lru_cache
 from pathlib import Path
+from typing import Literal
 
 from pydantic import AnyHttpUrl, Field
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -18,6 +19,7 @@ class Settings(BaseSettings):
     supabase_jwt_audience: str = "authenticated"
     cors_origins: str = "http://localhost:5173"
     reports_dir: str = Field(default="generated_reports", description="Directory (relative to the backend working directory, or absolute) where generated PDF reports are written.")
+    report_storage: Literal["database", "filesystem"] = "database"
 
     @property
     def resolved_jwks_url(self) -> str:
@@ -33,7 +35,8 @@ class Settings(BaseSettings):
 
     @property
     def reports_directory(self) -> Path:
-        return Path(self.reports_dir)
+        path = Path(self.reports_dir)
+        return path if path.is_absolute() else Path(__file__).resolve().parents[1] / path
 
 
 @lru_cache

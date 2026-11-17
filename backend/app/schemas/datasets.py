@@ -2,7 +2,8 @@ from datetime import datetime
 from typing import Any, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
+from app.data_processing.cells import MAX_ROWS, MAX_COLUMNS, validate_values
 
 VariableTypeLiteral = Literal["categorical", "ordinal", "numerical"]
 
@@ -72,8 +73,15 @@ class ManualColumnCreate(BaseModel):
 
 class ManualDatasetCreate(BaseModel):
     name: str = Field(min_length=1, max_length=255)
-    columns: list[ManualColumnCreate] = Field(default_factory=list)
-    rows: list[dict[str, Any]] = Field(default_factory=list)
+    columns: list[ManualColumnCreate] = Field(default_factory=list, max_length=MAX_COLUMNS)
+    rows: list[dict[str, Any]] = Field(default_factory=list, max_length=MAX_ROWS)
+
+    @field_validator("rows")
+    @classmethod
+    def valid_rows(cls, rows):
+        for row in rows:
+            validate_values(row)
+        return rows
 
 
 class DatasetRenameRequest(BaseModel):
@@ -93,6 +101,16 @@ class ColumnUpdateRequest(BaseModel):
 class RowCreateRequest(BaseModel):
     values: dict[str, Any] = Field(default_factory=dict)
 
+    @field_validator("values")
+    @classmethod
+    def valid_values(cls, values):
+        return validate_values(values)
+
 
 class RowUpdateRequest(BaseModel):
     values: dict[str, Any]
+
+    @field_validator("values")
+    @classmethod
+    def valid_values(cls, values):
+        return validate_values(values)

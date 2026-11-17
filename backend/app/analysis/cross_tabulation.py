@@ -1,4 +1,5 @@
 from collections import Counter
+from fastapi import HTTPException
 from dataclasses import dataclass
 
 
@@ -28,6 +29,8 @@ def cross_tabulate(row_variable: str, column_variable: str, pairs: list[tuple[st
     column_labels = sorted({col for _, col in pairs})
     counts = Counter(pairs)
 
+    if len(row_labels) > 100 or len(column_labels) > 100:
+        raise HTTPException(422, "Cross-tabulation supports at most 100 categories per variable.")
     observed = [[counts.get((row, col), 0) for col in column_labels] for row in row_labels]
     row_totals = [sum(row) for row in observed]
     column_totals = [sum(observed[i][j] for i in range(len(row_labels))) for j in range(len(column_labels))]

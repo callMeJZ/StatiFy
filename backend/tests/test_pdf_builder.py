@@ -59,6 +59,79 @@ def test_build_report_pdf_contains_dataset_and_column_info():
     assert "age" in text
 
 
+def test_report_cover_uses_actual_summary_values_and_has_detail_pages():
+    quality_summary, descriptive_stats = _sample_inputs()
+    pdf_bytes = build_report_pdf(
+        dataset_name="Survey Results 2026",
+        dataset_id="abc-123",
+        source_type="csv",
+        row_count=3,
+        column_count=2,
+        generated_at=datetime(2026, 9, 30, 9, 45, tzinfo=timezone.utc),
+        quality_summary=quality_summary,
+        descriptive_stats=descriptive_stats,
+        analysis_results=[],
+    )
+    pages = PdfReader(io.BytesIO(pdf_bytes)).pages
+    assert len(pages) >= 2
+    cover = pages[0].extract_text()
+    details = "\n".join(page.extract_text() for page in pages[1:])
+    assert "Statistical Analysis Report" in cover
+    assert "Survey Results 2026" in cover
+    assert "Rows" in cover and "Columns" in cover and "Missing values" in cover
+    assert "Variable Classification" in cover
+    assert "Descriptive Statistics" in cover
+    assert "No saved statistical analysis is included" in cover
+    assert "Dataset Information" in details
+    assert "Data Quality Summary" in details
+
+
+def test_report_cover_shows_saved_analysis_without_inventing_result():
+    quality_summary, descriptive_stats = _sample_inputs()
+    entry = ReportAnalysisEntry(
+        id="t-1",
+        analysis_type="one_sample_ttest",
+        created_at=datetime(2026, 9, 30, tzinfo=timezone.utc),
+        result_payload={
+            "variable": "age", "n": 2, "mean": 27.5, "reference_value": 25,
+            "mean_difference": 2.5, "t_statistic": 0.5,
+            "degrees_of_freedom": 1, "p_value": 0.7048, "alpha": 0.05,
+            "decision": "Fail to reject the null hypothesis.",
+            "interpretation": "The result does not establish a difference from the reference value.",
+        },
+    )
+    pdf_bytes = build_report_pdf(
+        dataset_name="Survey", dataset_id="abc", source_type="csv",
+        row_count=3, column_count=2,
+        generated_at=datetime(2026, 9, 30, tzinfo=timezone.utc),
+        quality_summary=quality_summary, descriptive_stats=descriptive_stats,
+        analysis_results=[entry],
+    )
+    cover = PdfReader(io.BytesIO(pdf_bytes)).pages[0].extract_text()
+    assert "One-Sample t-Test" in cover
+    assert "0.7048" in cover
+    assert "does not establish a difference" in cover
+
+
+def test_report_handles_long_user_labels_in_detail_tables():
+    name = "Long research dataset " + "A" * 110 + " & follow-up"
+    column_name = "participant_" + "measurement_" * 6 + "score"
+    summary = summarize_dataset([(column_name, "numerical")], [{column_name: 12}])
+    stats = [compute_descriptive_statistics(column_name, "numerical", [12])]
+    pdf_bytes = build_report_pdf(
+        dataset_name=name, dataset_id="long-labels", source_type="manual",
+        row_count=1, column_count=1,
+        generated_at=datetime(2026, 9, 30, tzinfo=timezone.utc),
+        quality_summary=summary, descriptive_stats=stats, analysis_results=[],
+    )
+    pages = PdfReader(io.BytesIO(pdf_bytes)).pages
+    assert len(pages) >= 2
+    details = "\n".join(page.extract_text() for page in pages[1:])
+    assert "Long research dataset" in details
+    assert "follow-up" in details
+    assert "participant_" in details
+
+
 def test_build_report_pdf_with_no_analysis_results_and_empty_dataset():
     empty_summary = summarize_dataset([], [])
     pdf_bytes = build_report_pdf(
@@ -177,3 +250,101 @@ def test_build_report_pdf_unrecognized_analysis_type_does_not_crash():
         analysis_results=[entry],
     )
     assert pdf_bytes.startswith(b"%PDF")
+
+
+def test_build_report_pdf_includes_ttest_section():
+    quality_summary, descriptive_stats = _sample_inputs()
+    payload = {
+        "variable": "score",
+        "n": 10,
+        "mean": 24.0,
+        "reference_value": 20.0,
+        "mean_difference": 4.0,
+        "standard_error": 1.5,
+        "t_statistic": 2.667,
+        "degrees_of_freedom": 9,
+        "p_value": 0.026,
+        "alpha": 0.05,
+        "significant": True,
+        "confidence_interval": [0.607, 7.393],
+        "decision": "Reject the null hypothesis.",
+        "interpretation": "The sample mean (24.0) is significantly different from the reference value (20.0).",
+        "conditions": {"sample_size_adequate": True, "normality_note": "Sample size (n=10) is < 30.", "additional_warnings": []},
+    }
+    entry = ReportAnalysisEntry(id="ttest-1", analysis_type="one_sample_ttest", created_at=datetime.now(timezone.utc), result_payload=payload)
+    pdf_bytes = build_report_pdf(
+        dataset_name="Test", dataset_id="x", source_type="csv", row_count=10,
+        column_count=1, generated_at=datetime.now(timezone.utc),
+        quality_summary=quality_summary, descriptive_stats=descriptive_stats,
+        analysis_results=[entry],
+    )
+    text = _extract_text(pdf_bytes)
+    assert "One-Sample t-Test" in text
+    assert "Reject" in text
+
+
+def test_build_report_pdf_includes_anova_section():
+    quality_summary, descriptive_stats = _sample_inputs()
+    payload = {
+        "numerical_variable": "score",
+        "grouping_variable": "group",
+        "group_summaries": [
+            {"label": "A", "n": 5, "mean": 3.0, "std_dev": 1.58, "minimum": 1.0, "maximum": 5.0},
+            {"label": "B", "n": 5, "mean": 6.0, "std_dev": 1.58, "minimum": 4.0, "maximum": 8.0},
+            {"label": "C", "n": 5, "mean": 9.0, "std_dev": 1.58, "minimum": 7.0, "maximum": 11.0},
+        ],
+        "n_total": 15, "k_groups": 3,
+        "ss_between": 90.0, "ss_within": 30.0,
+        "ms_between": 45.0, "ms_within": 2.5,
+        "f_statistic": 18.0, "df_between": 2, "df_within": 12,
+        "p_value": 0.0003, "alpha": 0.05, "significant": True,
+        "decision": "Reject the null hypothesis.",
+        "interpretation": "There is a significant difference.",
+        "conditions": {"groups_sufficient": True, "observations_sufficient": True, "levene_test": {"f_statistic": 0.0, "p_value": 1.0, "equal_variances": True}, "variance_note": "OK", "normality_notes": {}, "additional_warnings": []},
+        "post_hoc": [
+            {"group1": "A", "group2": "B", "mean_difference": -3.0, "t_statistic": -3.0, "p_value": 0.01, "bonferroni_alpha": 0.0167, "significant": True},
+            {"group1": "A", "group2": "C", "mean_difference": -6.0, "t_statistic": -6.0, "p_value": 0.0001, "bonferroni_alpha": 0.0167, "significant": True},
+            {"group1": "B", "group2": "C", "mean_difference": -3.0, "t_statistic": -3.0, "p_value": 0.01, "bonferroni_alpha": 0.0167, "significant": True},
+        ],
+    }
+    entry = ReportAnalysisEntry(id="anova-1", analysis_type="one_way_anova", created_at=datetime.now(timezone.utc), result_payload=payload)
+    pdf_bytes = build_report_pdf(
+        dataset_name="Test", dataset_id="x", source_type="csv", row_count=15,
+        column_count=2, generated_at=datetime.now(timezone.utc),
+        quality_summary=quality_summary, descriptive_stats=descriptive_stats,
+        analysis_results=[entry],
+    )
+    text = _extract_text(pdf_bytes)
+    assert "One-Way ANOVA" in text
+    assert "Post-Hoc" in text
+
+
+def test_build_report_pdf_includes_regression_section():
+    quality_summary, descriptive_stats = _sample_inputs()
+    payload = {
+        "predictor": "hours", "outcome": "score", "n": 10,
+        "slope": 5.0, "intercept": 10.0,
+        "equation": "Ŷ = 5.0000X + 10.0000",
+        "r_squared": 0.85, "adjusted_r_squared": 0.83,
+        "standard_error_estimate": 3.0, "standard_error_slope": 0.8,
+        "f_statistic": 45.0, "f_p_value": 0.0001,
+        "t_statistic": 6.7, "t_p_value": 0.0001,
+        "alpha": 0.05, "significant": True,
+        "slope_confidence_interval": [3.2, 6.8],
+        "residual_std_dev": 3.0,
+        "decision": "Reject the null hypothesis (slope = 0).",
+        "interpretation": "There is a significant linear association.",
+        "conditions": {"sufficient_observations": True, "predictor_has_variance": True, "r_squared_note": "Strong.", "normality_note": "OK.", "additional_warnings": []},
+        "observed_x": [1, 2, 3], "observed_y": [15, 20, 25],
+        "fitted_line": {"x_min": 1, "x_max": 3, "y_min": 15, "y_max": 25},
+    }
+    entry = ReportAnalysisEntry(id="reg-1", analysis_type="simple_linear_regression", created_at=datetime.now(timezone.utc), result_payload=payload)
+    pdf_bytes = build_report_pdf(
+        dataset_name="Test", dataset_id="x", source_type="csv", row_count=10,
+        column_count=2, generated_at=datetime.now(timezone.utc),
+        quality_summary=quality_summary, descriptive_stats=descriptive_stats,
+        analysis_results=[entry],
+    )
+    text = _extract_text(pdf_bytes)
+    assert "Simple Linear Regression" in text
+    assert "5.0000" in text

@@ -79,19 +79,33 @@ def test_chi_square_endpoint_returns_full_result_and_persists(client, db_session
     assert single.json()["analysis_type"] == "chi_square_test_of_independence"
 
 
-def test_chi_square_endpoint_rejects_when_conditions_not_met(client, db_session, owner):
+@pytest.mark.parametrize("force", [None, True, False])
+def test_chi_square_endpoint_rejects_when_conditions_not_met(client, db_session, owner, force):
     rows = [{"a": "x", "b": "p"}] * 1 + [{"a": "x", "b": "q"}] * 1 + [{"a": "y", "b": "p"}] * 1 + [{"a": "y", "b": "q"}] * 20
     dataset = dataset_service.create_dataset_from_table(db_session, owner, "Small", "manual", ["a", "b"], rows, column_types={"a": "categorical", "b": "categorical"})
-    response = client.post(f"/api/datasets/{dataset.id}/analysis/chi-square", json={"row_variable": "a", "column_variable": "b"})
+    request = {"row_variable": "a", "column_variable": "b"}
+    if force is not None:
+        request["force"] = force
+    response = client.post(f"/api/datasets/{dataset.id}/analysis/chi-square", json=request)
     assert response.status_code == 422
+    if force is None:
+        assert "expected-frequency assumptions are not met" in response.json()["detail"]
+        assert "Combine categories or collect more data" in response.json()["detail"]
+    else:
+        assert any(error["loc"][-1] == "force" and error["type"] == "extra_forbidden" for error in response.json()["detail"])
+    assert client.get(f"/api/datasets/{dataset.id}/analysis/results").json() == []
 
 
-def test_chi_square_endpoint_force_overrides_rejection(client, db_session, owner):
-    rows = [{"a": "x", "b": "p"}] * 1 + [{"a": "x", "b": "q"}] * 1 + [{"a": "y", "b": "p"}] * 1 + [{"a": "y", "b": "q"}] * 20
-    dataset = dataset_service.create_dataset_from_table(db_session, owner, "Small", "manual", ["a", "b"], rows, column_types={"a": "categorical", "b": "categorical"})
-    response = client.post(f"/api/datasets/{dataset.id}/analysis/chi-square", json={"row_variable": "a", "column_variable": "b", "force": True})
-    assert response.status_code == 201
-    assert response.json()["conditions"]["met"] is False
+@pytest.mark.parametrize("force", [True, False])
+def test_chi_square_endpoint_rejects_force_option(client, db_session, owner, force):
+    dataset = _make_dataset(db_session, owner)
+    response = client.post(
+        f"/api/datasets/{dataset.id}/analysis/chi-square",
+        json={"row_variable": "gender", "column_variable": "response", "force": force},
+    )
+    assert response.status_code == 422
+    assert any(error["loc"][-1] == "force" and error["type"] == "extra_forbidden" for error in response.json()["detail"])
+    assert client.get(f"/api/datasets/{dataset.id}/analysis/results").json() == []
 
 
 def test_analysis_routes_require_ownership(client, db_session):
@@ -105,3 +119,154 @@ def test_analysis_routes_require_ownership(client, db_session):
 
     response = client.get(f"/api/datasets/{other_dataset.id}/analysis/recommendations", params={"variables": ["x"]})
     assert response.status_code == 404
+
+
+# ---- New inferential analysis endpoint tests ----
+
+def _make_numeric_dataset(db_session, owner):
+    """A dataset with numerical columns suitable for t-tests and regression."""
+    rows = [
+        {"score": 10, "pre": 10, "post": 15, "group": "A"},
+        {"score": 12, "pre": 12, "post": 17, "group": "A"},
+        {"score": 14, "pre": 14, "post": 19, "group": "A"},
+        {"score": 16, "pre": 16, "post": 21, "group": "A"},
+        {"score": 18, "pre": 18, "post": 23, "group": "A"},
+        {"score": 30, "pre": 20, "post": 22, "group": "B"},
+        {"score": 32, "pre": 22, "post": 24, "group": "B"},
+        {"score": 34, "pre": 24, "post": 26, "group": "B"},
+        {"score": 36, "pre": 26, "post": 28, "group": "B"},
+        {"score": 38, "pre": 28, "post": 30, "group": "B"},
+    ]
+    return dataset_service.create_dataset_from_table(
+        db_session, owner, "Scores", "manual",
+        ["score", "pre", "post", "group"], rows,
+        column_types={"score": "numerical", "pre": "numerical", "post": "numerical", "group": "categorical"},
+    )
+
+
+def _make_anova_dataset(db_session, owner):
+    """A dataset with 3 groups for ANOVA."""
+    rows = (
+        [{"value": v, "group": "A"} for v in [1, 2, 3, 4, 5]]
+        + [{"value": v, "group": "B"} for v in [4, 5, 6, 7, 8]]
+        + [{"value": v, "group": "C"} for v in [7, 8, 9, 10, 11]]
+    )
+    return dataset_service.create_dataset_from_table(
+        db_session, owner, "ANOVA", "manual",
+        ["value", "group"], rows,
+        column_types={"value": "numerical", "group": "categorical"},
+    )
+
+
+def test_one_sample_ttest_endpoint(client, db_session, owner):
+    dataset = _make_numeric_dataset(db_session, owner)
+    response = client.post(
+        f"/api/datasets/{dataset.id}/analysis/one-sample-ttest",
+        json={"variable": "score", "reference_value": 5},
+    )
+    assert response.status_code == 201
+    body = response.json()
+    assert body["significant"] is True
+    assert "analysis_result_id" in body
+    assert body["n"] == 10
+
+
+def test_one_sample_ttest_rejects_categorical(client, db_session, owner):
+    dataset = _make_numeric_dataset(db_session, owner)
+    response = client.post(
+        f"/api/datasets/{dataset.id}/analysis/one-sample-ttest",
+        json={"variable": "group", "reference_value": 0},
+    )
+    assert response.status_code == 422
+
+
+def test_independent_ttest_endpoint(client, db_session, owner):
+    dataset = _make_numeric_dataset(db_session, owner)
+    response = client.post(
+        f"/api/datasets/{dataset.id}/analysis/independent-ttest",
+        json={"numerical_variable": "score", "grouping_variable": "group"},
+    )
+    assert response.status_code == 201
+    body = response.json()
+    assert body["significant"] is True
+    assert body["variant"] in ("Student's t-test", "Welch's t-test")
+    assert len(body["group_labels"]) == 2
+
+
+def test_paired_ttest_endpoint(client, db_session, owner):
+    dataset = _make_numeric_dataset(db_session, owner)
+    response = client.post(
+        f"/api/datasets/{dataset.id}/analysis/paired-ttest",
+        json={"variable1": "pre", "variable2": "post"},
+    )
+    assert response.status_code == 201
+    body = response.json()
+    assert body["significant"] is True
+    assert body["n_pairs"] == 10
+
+
+def test_one_way_anova_endpoint(client, db_session, owner):
+    dataset = _make_anova_dataset(db_session, owner)
+    response = client.post(
+        f"/api/datasets/{dataset.id}/analysis/one-way-anova",
+        json={"numerical_variable": "value", "grouping_variable": "group"},
+    )
+    assert response.status_code == 201
+    body = response.json()
+    assert body["significant"] is True
+    assert body["k_groups"] == 3
+    assert body["df_between"] == 2
+    assert body["post_hoc"] is not None
+    assert len(body["post_hoc"]) == 3
+
+
+def test_one_way_anova_rejects_two_groups(client, db_session, owner):
+    dataset = _make_numeric_dataset(db_session, owner)
+    response = client.post(
+        f"/api/datasets/{dataset.id}/analysis/one-way-anova",
+        json={"numerical_variable": "score", "grouping_variable": "group"},
+    )
+    assert response.status_code == 422
+    assert "2 groups" in response.json()["detail"]
+
+
+def test_simple_linear_regression_endpoint(client, db_session, owner):
+    dataset = _make_numeric_dataset(db_session, owner)
+    response = client.post(
+        f"/api/datasets/{dataset.id}/analysis/simple-linear-regression",
+        json={"predictor": "pre", "outcome": "post"},
+    )
+    assert response.status_code == 201
+    body = response.json()
+    assert body["significant"] is True
+    assert body["r_squared"] > 0.5
+    assert "Ŷ =" in body["equation"]
+    assert body["fitted_line"]["x_min"] <= body["fitted_line"]["x_max"]
+
+
+def test_regression_rejects_categorical_predictor(client, db_session, owner):
+    dataset = _make_numeric_dataset(db_session, owner)
+    response = client.post(
+        f"/api/datasets/{dataset.id}/analysis/simple-linear-regression",
+        json={"predictor": "group", "outcome": "score"},
+    )
+    assert response.status_code == 422
+
+
+def test_new_analysis_results_persisted(client, db_session, owner):
+    dataset = _make_numeric_dataset(db_session, owner)
+    # Run one sample t-test
+    client.post(
+        f"/api/datasets/{dataset.id}/analysis/one-sample-ttest",
+        json={"variable": "score", "reference_value": 0},
+    )
+    # Run independent t-test
+    client.post(
+        f"/api/datasets/{dataset.id}/analysis/independent-ttest",
+        json={"numerical_variable": "score", "grouping_variable": "group"},
+    )
+    results = client.get(f"/api/datasets/{dataset.id}/analysis/results")
+    assert results.status_code == 200
+    types = {r["analysis_type"] for r in results.json()}
+    assert "one_sample_ttest" in types
+    assert "independent_ttest" in types

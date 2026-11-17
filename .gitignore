@@ -13,4 +13,8 @@ frontend/node_modules/
 frontend/dist/
 *.egg-info/
 .DS_Store
+backend/generated_reports/
+frontend/.cache/
+output/
+tmp/
 

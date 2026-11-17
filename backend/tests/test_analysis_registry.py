@@ -65,3 +65,72 @@ def test_evaluate_all_analyses_sorts_allowed_first():
     first_false = allowed_flags.index(False) if False in allowed_flags else len(allowed_flags)
     assert all(allowed_flags[:first_false])
     assert not any(allowed_flags[first_false:])
+
+
+# ---- New inferential analysis types ----
+
+def test_one_sample_ttest_allowed_for_numerical():
+    assert validate_compatibility("one_sample_ttest", ["numerical"]).allowed is True
+
+
+def test_one_sample_ttest_rejected_for_categorical():
+    result = validate_compatibility("one_sample_ttest", ["categorical"])
+    assert result.allowed is False
+
+
+def test_independent_ttest_allowed_for_numerical_and_categorical():
+    # Either order should work (role-based validation tries permutations)
+    assert validate_compatibility("independent_ttest", ["numerical", "categorical"]).allowed is True
+    assert validate_compatibility("independent_ttest", ["categorical", "numerical"]).allowed is True
+
+
+def test_independent_ttest_rejected_for_two_numerical():
+    result = validate_compatibility("independent_ttest", ["numerical", "numerical"])
+    assert result.allowed is False
+
+
+def test_independent_ttest_rejected_for_two_categorical():
+    result = validate_compatibility("independent_ttest", ["categorical", "categorical"])
+    assert result.allowed is False
+
+
+def test_paired_ttest_allowed_for_two_numerical():
+    assert validate_compatibility("paired_ttest", ["numerical", "numerical"]).allowed is True
+
+
+def test_paired_ttest_rejected_for_one_categorical():
+    result = validate_compatibility("paired_ttest", ["numerical", "categorical"])
+    assert result.allowed is False
+
+
+def test_one_way_anova_allowed_for_numerical_and_categorical():
+    assert validate_compatibility("one_way_anova", ["numerical", "categorical"]).allowed is True
+    assert validate_compatibility("one_way_anova", ["categorical", "numerical"]).allowed is True
+
+
+def test_one_way_anova_rejected_for_two_numerical():
+    result = validate_compatibility("one_way_anova", ["numerical", "numerical"])
+    assert result.allowed is False
+
+
+def test_simple_linear_regression_allowed_for_two_numerical():
+    assert validate_compatibility("simple_linear_regression", ["numerical", "numerical"]).allowed is True
+
+
+def test_simple_linear_regression_rejected_for_categorical():
+    result = validate_compatibility("simple_linear_regression", ["numerical", "categorical"])
+    assert result.allowed is False
+
+
+def test_evaluate_all_includes_new_inferential_types():
+    results = evaluate_all_analyses(["numerical", "categorical"])
+    names = {r.analysis_type for r in results}
+    assert "independent_ttest" in names
+    assert "one_way_anova" in names
+
+
+def test_evaluate_all_includes_regression_for_two_numerical():
+    results = evaluate_all_analyses(["numerical", "numerical"])
+    names = {r.analysis_type for r in results if r.allowed}
+    assert "simple_linear_regression" in names
+    assert "paired_ttest" in names

@@ -3,10 +3,16 @@ from uuid import uuid4
 
 import jwt
 from fastapi import HTTPException
+from fastapi.testclient import TestClient
 from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt.exceptions import PyJWKClientConnectionError
+from sqlalchemy.exc import SQLAlchemyError
 
+from app.auth.dependencies import get_verified_claims
 from app.auth.jwks import SupabaseTokenVerifier
 from app.config import Settings
+from app.db.session import get_db
+from app.main import app
 
 
 def make_verifier(monkeypatch):
@@ -71,3 +77,34 @@ def test_unknown_key_is_rejected(monkeypatch):
         assert exc.status_code == 401
     else:
         raise AssertionError("unknown key was accepted")
+
+
+def test_signing_key_service_failure_is_reported_as_unavailable(monkeypatch):
+    verifier, token, _, _ = make_verifier(monkeypatch)
+    verifier.jwks_client.get_signing_key_from_jwt = lambda _: (_ for _ in ()).throw(PyJWKClientConnectionError("offline"))
+    try:
+        verifier.verify(token)
+    except HTTPException as exc:
+        assert exc.status_code == 503
+        assert exc.detail == "Authentication service is temporarily unavailable. Please try again shortly."
+    else:
+        raise AssertionError("unavailable signing keys were treated as a valid token")
+
+
+def test_database_failure_during_sign_in_returns_cors_visible_error():
+    class UnavailableDatabase:
+        def scalar(self, _query):
+            raise SQLAlchemyError("database unavailable")
+
+    app.dependency_overrides[get_verified_claims] = lambda: {"sub": str(uuid4())}
+    app.dependency_overrides[get_db] = lambda: UnavailableDatabase()
+    try:
+        with TestClient(app) as client:
+            response = client.get("/api/auth/me", headers={"Origin": "http://localhost:5173"})
+    finally:
+        app.dependency_overrides.pop(get_verified_claims, None)
+        app.dependency_overrides.pop(get_db, None)
+
+    assert response.status_code == 503
+    assert response.headers["access-control-allow-origin"] == "http://localhost:5173"
+    assert response.json()["detail"] == "Database unavailable. Check the backend database connection and try again."

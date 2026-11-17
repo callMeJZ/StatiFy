@@ -1,8 +1,8 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
-from fastapi.responses import FileResponse
+from fastapi import APIRouter, Depends, Query
+from fastapi.responses import FileResponse, Response
 from sqlalchemy.orm import Session
 
 from app.auth.authorization import get_owned_dataset
@@ -26,8 +26,8 @@ def generate_report(dataset_id: UUID, payload: GenerateReportRequest, dataset: O
 
 
 @router.get("", response_model=list[ReportResponse])
-def list_reports(dataset_id: UUID, dataset: OwnedDataset, db: DbSession) -> list[ReportResponse]:
-    return [ReportResponse.model_validate(r) for r in service.list_reports(db, dataset)]
+def list_reports(dataset_id: UUID, dataset: OwnedDataset, db: DbSession, limit: Annotated[int, Query(ge=1, le=200)] = 100, offset: Annotated[int, Query(ge=0)] = 0) -> list[ReportResponse]:
+    return [ReportResponse.model_validate(r) for r in service.list_reports(db, dataset, limit=limit, offset=offset)]
 
 
 @router.get("/{report_id}", response_model=ReportResponse)
@@ -36,10 +36,13 @@ def get_report(dataset_id: UUID, report_id: UUID, dataset: OwnedDataset, db: DbS
 
 
 @router.get("/{report_id}/download")
-def download_report(dataset_id: UUID, report_id: UUID, dataset: OwnedDataset, db: DbSession) -> FileResponse:
+def download_report(dataset_id: UUID, report_id: UUID, dataset: OwnedDataset, db: DbSession):
     report = service.get_report(db, dataset, report_id)
-    path = service.get_report_file_path(report)
     filename = report.name if report.name.lower().endswith(".pdf") else f"{report.name}.pdf"
+    if report.content is not None:
+        from urllib.parse import quote
+        return Response(report.content, media_type="application/pdf", headers={"Content-Disposition": f"attachment; filename*=UTF-8''{quote(filename, safe='')}"})
+    path = service.get_report_file_path(report)
     return FileResponse(path, media_type="application/pdf", filename=filename)
 
 
